@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+python-dotenv
+requests
+google-generativeai
+langchain
+langchain-google-genai
+langchain-core
