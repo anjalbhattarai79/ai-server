@@ -30,7 +30,7 @@ def fetch_user_profile(user_id: str) -> dict | None:
         url = (
             f"{REST_URL}/users"
             f"?id=eq.{user_id}"
-            f"&select=id,full_name,phone,trust_score,is_merchant,is_verified,kyc_status,created_at"
+            f"&select=id,full_name,phone,balance,trust_score,is_merchant,is_verified,kyc_level,kyc_status,created_at"
         )
         resp = requests.get(url, headers=HEADERS, timeout=10)
         resp.raise_for_status()

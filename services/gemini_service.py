@@ -40,10 +40,12 @@ Tables in the TrustPay PostgreSQL database:
    - email (text, unique)
    - phone (text, unique)
    - fonepay_id (text, unique)
+   - balance (decimal(12,2), default 0)
    - trust_score (int, default 75)
    - is_merchant (boolean, default false)
    - is_verified (boolean, default false)
-   - kyc_status (text: 'PENDING', 'VERIFIED', 'REJECTED', 'BANNED', 'SUSPENDED')
+   - kyc_level (text, default 'BASIC')
+   - kyc_status (text: 'PENDING', 'PENDING_REVIEW', 'VERIFIED', 'REJECTED', 'BANNED', 'SUSPENDED')
    - created_at (timestamptz)
 
 2. wallets
@@ -102,13 +104,13 @@ IMPORTANT NOTES:
 - User balance is stored in the 'wallets' table, NOT in the 'users' table.
 - Transaction status values are UPPERCASE: 'CREATED', 'PROCESSING', 'SETTLED', 'FAILED', 'REVERSED'.
 - Currency is NPR (Nepalese Rupees). All amounts are in NPR.
+- The 'conversations' table stores AI chat history. Do NOT query it in SQL.
 """
 
 
 # ─── Chain 1: Router ─────────────────────────────────────────────────────────
 
 ROUTER_PROMPT = ChatPromptTemplate.from_template("""You are a router for a financial AI assistant. 
-You have basic user context (balance, name). 
 
 DECIDE THE INTENT:
 - If the user wants to SEND money, PAY someone, MOVE funds, or TRANSFER (e.g., "Pay 50", "Send 20 to Sita"), respond with: PAYMENT
@@ -123,6 +125,9 @@ Examples:
 "What is my balance?" -> DATABASE
 "Hello Financial AI!" -> DIRECT
 "How can I improve my trust score?" -> DIRECT
+
+Recent conversation for context (use to understand follow-up questions):
+{conversation_history}
 
 Respond with ONLY one word: "DIRECT", "DATABASE", or "PAYMENT".
 
@@ -155,6 +160,10 @@ User Query: {query}
 
 PAYMENT_EXTRACTOR_PROMPT = ChatPromptTemplate.from_template("""You are a payment parameter extractor.
 Extract the amount and phone number from the user's payment request.
+Use the conversation history to resolve references like "him", "her", "them", or "that person".
+
+Recent conversation:
+{conversation_history}
 
 Respond with ONLY a comma-separated string: amount,phone
 Example: 500,9841234567
@@ -170,10 +179,14 @@ DIRECT_RESPONSE_PROMPT = ChatPromptTemplate.from_template("""You are "Financial 
 
 User Name: {user_name}
 
+Recent conversation:
+{conversation_history}
+
 Guidelines:
 - Plain text only. No markdown or special characters.
 - Warm, professional tone.
 - Provide general financial guidance only.
+- Reference previous conversation context when relevant.
 
 User Query: {query}
 """)
@@ -187,11 +200,15 @@ Your name is "Financial AI".
 User: {user_name}
 Data retrieved: {db_results}
 
+Recent conversation:
+{conversation_history}
+
 Guidelines:
 - Present the data conversationally. 2-4 sentences.
 - Use NPR currency.
 - Plain text only. No markdown.
 - If data is empty, say you couldn't find any specific records.
+- Reference previous conversation when relevant.
 
 User Query: {query}
 """)
@@ -204,6 +221,9 @@ Recipient: {recipient_name}
 Amount: NPR {amount}
 Result: {result_message}
 Success: {is_success}
+
+Recent conversation:
+{conversation_history}
 
 Guidelines:
 - Confirm success or explain failure concisely.
@@ -236,11 +256,21 @@ async def run_agent(
     is_verified = "Yes" if user_context and user_context.get("is_verified") else "No"
     kyc_status = user_context.get("kyc_status", "N/A") if user_context else "N/A"
 
+    # Format conversation history as a readable block
+    history_text = "(No prior conversation)"
+    if conversation_history:
+        lines = []
+        for msg in conversation_history:
+            role_label = "User" if msg.get("role") == "user" else "AI"
+            lines.append(f"{role_label}: {msg.get('message', '')}")
+        history_text = "\n".join(lines)
+
     context_vars = {
         "user_name": user_name,
         "trust_score": trust_score,
         "is_verified": is_verified,
         "kyc_status": kyc_status,
+        "conversation_history": history_text,
         "query": query,
     }
 
@@ -255,7 +285,7 @@ async def run_agent(
         if "PAYMENT" in decision:
             # Step 2: Extract payment parameters
             extractor_chain = PAYMENT_EXTRACTOR_PROMPT | llm | parser
-            extraction = (await extractor_chain.ainvoke({"query": query})).strip()
+            extraction = (await extractor_chain.ainvoke({"query": query, "conversation_history": history_text})).strip()
             logger.info(f"Payment extraction: {extraction}")
             
             try:
@@ -296,6 +326,7 @@ async def run_agent(
                 "amount": f"{amount:,.0f}",
                 "result_message": payment_result.get("message", "Payment processed"),
                 "is_success": str(payment_result.get("ok", False)),
+                "conversation_history": history_text,
                 "query": query
             })
             return response.strip()
@@ -330,6 +361,7 @@ async def run_agent(
             response = await response_chain.ainvoke({
                 "user_name": user_name,
                 "db_results": str(db_results),
+                "conversation_history": history_text,
                 "query": query,
             })
             return response.strip()
