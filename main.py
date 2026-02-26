@@ -16,7 +16,9 @@ from services.supabase_service import (
     fetch_user_profile, 
     execute_sql, 
     find_user_by_phone, 
-    call_create_payment_rpc
+    call_create_payment_rpc,
+    save_message,
+    fetch_recent_conversations,
 )
 from services.gemini_service import run_agent
 
@@ -66,13 +68,13 @@ async def chat(request: ChatRequest):
         # 1. Fetch basic user context
         profile = fetch_user_profile(request.user_id)
 
-        # 2. Convert conversation history
-        history = [
-            {"role": msg.role, "text": msg.text}
-            for msg in request.conversation_history
-        ]
+        # 2. Fetch recent conversation history from DB (last 10 messages)
+        db_history = fetch_recent_conversations(request.user_id, limit=10)
 
-        # 3. Run the LangChain agent
+        # 3. Save the user's incoming message
+        save_message(request.user_id, "user", request.query)
+
+        # 4. Run the LangChain agent with DB-sourced history
         response_text = await run_agent(
             user_id=request.user_id,
             query=request.query,
@@ -80,8 +82,11 @@ async def chat(request: ChatRequest):
             execute_sql_fn=execute_sql,
             find_user_fn=find_user_by_phone,
             execute_payment_fn=call_create_payment_rpc,
-            conversation_history=history,
+            conversation_history=db_history,
         )
+
+        # 5. Save the AI's response
+        save_message(request.user_id, "model", response_text)
 
         return ChatResponse(response=response_text)
 

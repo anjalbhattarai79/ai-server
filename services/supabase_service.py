@@ -30,8 +30,7 @@ def fetch_user_profile(user_id: str) -> dict | None:
         url = (
             f"{REST_URL}/users"
             f"?id=eq.{user_id}"
-            f"&select=id,full_name,balance,trust_score,report_count,dispute_rate,"
-            f"refund_rate,account_age_days,kyc_level,kyc_status,is_merchant,is_verified"
+            f"&select=id,full_name,phone,trust_score,is_merchant,is_verified,kyc_status,created_at"
         )
         resp = requests.get(url, headers=HEADERS, timeout=10)
         resp.raise_for_status()
@@ -66,6 +65,44 @@ def find_user_by_phone(phone: str) -> dict | None:
     except Exception as e:
         logger.error(f"Error finding user by phone: {e}")
         return None
+
+
+def save_message(user_id: str, role: str, message: str) -> bool:
+    """Save a chat message to the conversations table."""
+    try:
+        url = f"{REST_URL}/conversations"
+        payload = {
+            "user_id": user_id,
+            "role": role,
+            "message": message,
+        }
+        resp = requests.post(url, headers=HEADERS, json=payload, timeout=10)
+        resp.raise_for_status()
+        return True
+    except Exception as e:
+        logger.error(f"Error saving message: {e}")
+        return False
+
+
+def fetch_recent_conversations(user_id: str, limit: int = 10) -> list[dict]:
+    """Fetch the last N messages for a user, returned in chronological order."""
+    try:
+        url = (
+            f"{REST_URL}/conversations"
+            f"?user_id=eq.{user_id}"
+            f"&select=role,message,created_at"
+            f"&order=created_at.desc"
+            f"&limit={limit}"
+        )
+        resp = requests.get(url, headers=HEADERS, timeout=10)
+        resp.raise_for_status()
+        data = resp.json()
+        # Reverse so oldest first (chronological order)
+        data.reverse()
+        return data
+    except Exception as e:
+        logger.error(f"Error fetching conversations: {e}")
+        return []
 
 
 def call_create_payment_rpc(sender_id: str, recipient_id: str, amount: float) -> dict:
@@ -113,13 +150,11 @@ def fetch_recent_transactions(user_id: str, limit: int = 20) -> list[dict]:
                     "direction": direction,
                     "amount": float(tx["amount"]),
                     "currency": tx.get("currency", "NPR"),
-                    "recipient_name": tx.get("recipient_name")
-                    or tx.get("merchant_name")
-                    or "Unknown",
+                    "recipient_name": tx.get("recipient_name", "Unknown"),
+                    "recipient_type": tx.get("recipient_type", "USER"),
                     "category": tx.get("category", "UNCATEGORIZED"),
                     "status": tx["status"],
                     "note": tx.get("note"),
-                    "merchant_name": tx.get("merchant_name"),
                     "created_at": tx["created_at"],
                 }
             )

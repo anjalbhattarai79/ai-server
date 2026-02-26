@@ -36,36 +36,60 @@ Tables in the TrustPay PostgreSQL database:
 
 1. users
    - id (uuid, primary key)
-   - phone (text)
    - full_name (text)
-   - avatar_url (text)
-   - balance (decimal)
-   - trust_score (int, 0-100)
-   - is_merchant (boolean)
-   - is_verified (boolean)
-   - kyc_level (text: 'VERIFIED', etc.)
-   - kyc_status (text: 'APPROVED', etc.)
-   - report_count (int)
-   - dispute_rate (decimal, percentage)
-   - refund_rate (decimal, percentage)
-   - account_age_days (int)
+   - email (text, unique)
+   - phone (text, unique)
+   - fonepay_id (text, unique)
+   - trust_score (int, default 75)
+   - is_merchant (boolean, default false)
+   - is_verified (boolean, default false)
+   - kyc_status (text: 'PENDING', 'VERIFIED', 'REJECTED', 'BANNED', 'SUSPENDED')
    - created_at (timestamptz)
 
-2. transactions
+2. wallets
+   - wallet_id (text, primary key)
+   - balance (decimal(12,2), default 0)
+   - offline_reserved (decimal(12,2), default 0)
+   - offline_used (decimal(12,2), default 0)
+   - kyc_status (text: 'PENDING', 'VERIFIED', 'REJECTED', 'BANNED', 'SUSPENDED')
+   - public_key (text)
+   - created_at (timestamptz)
+
+3. transactions
    - id (uuid, primary key)
    - sender_id (uuid, references users.id)
    - recipient_id (uuid)
    - recipient_name (text)
    - recipient_type (text: 'USER' or 'MERCHANT')
-   - amount (decimal)
+   - amount (decimal(12,2), must be > 0)
    - currency (text, default 'NPR')
-   - status (text: 'pending', 'settled', 'failed', 'reversed')
-   - category (text: 'TRANSFER', 'ELECTRONICS', 'UNCATEGORIZED', etc.)
+   - status (text: 'CREATED', 'PROCESSING', 'SETTLED', 'FAILED', 'REVERSED')
+   - category (text)
    - note (text)
-   - merchant_name (text)
+   - reference_id (uuid, nullable)
    - created_at (timestamptz)
 
-3. reports
+4. payment_requests
+   - id (uuid, primary key)
+   - requester_id (uuid, references users.id)
+   - payer_phone (text)
+   - amount (decimal(12,2), must be > 0)
+   - status (text: 'PENDING', 'PAID', 'EXPIRED', 'CANCELLED')
+   - note (text)
+   - created_at (timestamptz)
+
+5. savings_goals
+   - id (uuid, primary key)
+   - user_id (uuid, references users.id)
+   - name (text)
+   - target_amount (decimal(12,2))
+   - current_amount (decimal(12,2), default 0)
+   - category (text)
+   - color (text)
+   - is_completed (boolean, default false)
+   - created_at (timestamptz)
+
+6. reports
    - id (uuid, primary key)
    - reporter_id (uuid, references users.id)
    - reported_user_id (uuid, references users.id)
@@ -74,7 +98,10 @@ Tables in the TrustPay PostgreSQL database:
    - status (text, default 'PENDING')
    - created_at (timestamptz)
 
-Currency is NPR (Nepalese Rupees). All amounts are in NPR.
+IMPORTANT NOTES:
+- User balance is stored in the 'wallets' table, NOT in the 'users' table.
+- Transaction status values are UPPERCASE: 'CREATED', 'PROCESSING', 'SETTLED', 'FAILED', 'REVERSED'.
+- Currency is NPR (Nepalese Rupees). All amounts are in NPR.
 """
 
 
@@ -205,17 +232,15 @@ async def run_agent(
     parser = StrOutputParser()
 
     user_name = user_context.get("full_name", "User").split(" ")[0] if user_context else "User"
-    balance = float(user_context.get("balance", 0)) if user_context else 0
     trust_score = user_context.get("trust_score", "N/A") if user_context else "N/A"
-    account_age_days = user_context.get("account_age_days", "N/A") if user_context else "N/A"
     is_verified = "Yes" if user_context and user_context.get("is_verified") else "No"
+    kyc_status = user_context.get("kyc_status", "N/A") if user_context else "N/A"
 
     context_vars = {
         "user_name": user_name,
-        "balance": f"{balance:,.0f}",
         "trust_score": trust_score,
-        "account_age_days": account_age_days,
         "is_verified": is_verified,
+        "kyc_status": kyc_status,
         "query": query,
     }
 
@@ -258,10 +283,6 @@ async def run_agent(
             # Step 4: Execute Payment
             if not execute_payment_fn:
                 return "I'm not authorized to process payments right now."
-            
-            # Final balance check before calling RPC
-            if amount > balance:
-                return f"Your current balance of NPR {balance:,.0f} is not enough to pay NPR {amount:,.0f}. Please top up your account first!"
 
             payment_result = execute_payment_fn(user_id, recipient_id, amount)
             logger.info(f"Payment result: {payment_result}")
